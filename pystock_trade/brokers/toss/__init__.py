@@ -5,6 +5,7 @@ from .errors import (
     TossAuthError,
     TossError,
     TossOrderValidationError,
+    TossProtectedSymbolError,
     TossRateLimitError,
 )
 
@@ -16,4 +17,5 @@ __all__ = [
     "TossApiError",
     "TossRateLimitError",
     "TossOrderValidationError",
+    "TossProtectedSymbolError",
 ]

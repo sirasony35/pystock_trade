@@ -8,6 +8,9 @@
 **주문을 실제로 보내지 않는다(dry-run)**. 주문/정정/취소 메서드는 보낼 요청 내용만
 돌려주고 로그로 남긴다. 실제 주문은 `live_trading=True`(또는 .env 의
 `TOSS_LIVE_TRADING=true`)일 때만 나간다.
+
+보호 종목(`TOSS_PROTECTED_SYMBOLS`)은 실거래 모드에서도 매수·매도·정정·취소·조건주문을
+모두 막는다. 그 외 종목에는 주문 횟수 제한을 두지 않는다 (토스증권 자체 한도는 적용된다).
 """
 from __future__ import annotations
 
@@ -22,7 +25,12 @@ import requests
 
 from ...config import env_bool, env_int, env_str, load_env
 from .auth import TokenManager
-from .errors import TossApiError, TossOrderValidationError, TossRateLimitError
+from .errors import (
+    TossApiError,
+    TossOrderValidationError,
+    TossProtectedSymbolError,
+    TossRateLimitError,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -49,6 +57,19 @@ def _decimal_str(value: Number, field: str) -> str:
     return text
 
 
+def normalize_symbol(symbol: Any) -> str:
+    return str(symbol or "").strip().upper()
+
+
+def parse_symbols(text: Optional[str]) -> Optional[List[str]]:
+    """"AAPL,005930" → ["AAPL", "005930"]. 종목이 없으면 None(미설정), "none" 이면 빈 목록."""
+    if text is None:
+        return None
+    if text.strip().lower() == "none":
+        return []
+    return [s for s in (normalize_symbol(part) for part in text.split(",")) if s] or None
+
+
 def new_client_order_id() -> str:
     """멱등성 키로 쓸 clientOrderId (32자, 영숫자)."""
     return uuid.uuid4().hex
@@ -71,6 +92,7 @@ class TossClient:
         *,
         base_url: str = DEFAULT_BASE_URL,
         live_trading: bool = False,
+        protected_symbols: Iterable[str] = (),
         token_cache_path: Optional[Union[str, Path]] = DEFAULT_TOKEN_CACHE,
         timeout: float = 10.0,
         max_retries: int = 3,
@@ -80,6 +102,11 @@ class TossClient:
         self.base_url = base_url.rstrip("/")
         self.account_seq = account_seq
         self.live_trading = live_trading
+        if isinstance(protected_symbols, str):
+            protected_symbols = parse_symbols(protected_symbols) or []
+        self.protected_symbols = frozenset(normalize_symbol(s) for s in protected_symbols if normalize_symbol(s))
+        # 이 클라이언트가 낸 주문의 종목. 정정/취소 때 종목 조회를 한 번 줄인다.
+        self._order_symbols: Dict[str, str] = {}
         self.timeout = timeout
         self.max_retries = max_retries
         self.session = session or requests.Session()
@@ -101,6 +128,8 @@ class TossClient:
         TOSS_CLIENT_ID, TOSS_CLIENT_SECRET (필수)
         TOSS_ACCOUNT_SEQ   계좌 API 에 쓸 accountSeq (get_accounts() 로 확인)
         TOSS_LIVE_TRADING  true 일 때만 실제 주문 전송 (기본 false)
+        TOSS_PROTECTED_SYMBOLS  API 주문을 막을 종목 (쉼표 구분). 실거래 모드에서는 필수이며,
+                                막을 종목이 없으면 none 이라고 명시한다.
         TOSS_TOKEN_CACHE   토큰 캐시 파일 경로 (기본 secrets/toss_token.json)
         """
         load_env(env_file)
@@ -112,6 +141,13 @@ class TossClient:
             token_cache_path=env_str("TOSS_TOKEN_CACHE", str(DEFAULT_TOKEN_CACHE)),
         )
         params.update(kwargs)
+        if "protected_symbols" not in kwargs:
+            protected = parse_symbols(env_str("TOSS_PROTECTED_SYMBOLS"))
+            if protected is None and params["live_trading"]:
+                raise ValueError(
+                    "실거래 모드에는 TOSS_PROTECTED_SYMBOLS 설정이 필요합니다. 막을 종목이 없으면 none 을 넣으세요."
+                )
+            params["protected_symbols"] = protected or ()
         return cls(**params)
 
     # ================================================================ 시세
@@ -239,6 +275,7 @@ class TossClient:
 
         live_trading=False 이면 실제로 보내지 않고 {"dryRun": True, ...} 를 돌려준다.
         """
+        self._check_symbol(symbol, "주문")
         side, order_type = side.upper(), order_type.upper()
         if side not in SIDES:
             raise TossOrderValidationError(f"side 는 {SIDES} 중 하나여야 합니다: {side!r}")
@@ -271,7 +308,9 @@ class TossClient:
             body["timeInForce"] = time_in_force.upper()
         if confirm_high_value:
             body["confirmHighValueOrder"] = True
-        return self._order_request("POST", "/api/v1/orders", body)
+        res = self._order_request("POST", "/api/v1/orders", body)
+        self._remember_order(res, symbol)
+        return res
 
     def modify_order(
         self,
@@ -300,10 +339,14 @@ class TossClient:
             body["price"] = _decimal_str(price, "price")
         if confirm_high_value:
             body["confirmHighValueOrder"] = True
-        return self._order_request("POST", f"/api/v1/orders/{order_id}/modify", body)
+        symbol = self._check_existing_order(order_id, "정정")
+        res = self._order_request("POST", f"/api/v1/orders/{order_id}/modify", body)
+        self._remember_order(res, symbol)
+        return res
 
     def cancel_order(self, order_id: str) -> Dict[str, Any]:
         """미체결 주문 취소."""
+        self._check_existing_order(order_id, "취소")
         return self._order_request("POST", f"/api/v1/orders/{order_id}/cancel", {})
 
     # ================================================================ 조건주문
@@ -319,11 +362,40 @@ class TossClient:
 
     def create_conditional_order(self, body: Dict[str, Any]) -> Dict[str, Any]:
         """조건주문 생성 (SINGLE / OCO / OTO). 본문은 공식 스펙의 조건주문 생성 요청을 그대로 전달한다."""
+        self._check_symbol(body.get("symbol"), "조건주문")
         return self._order_request("POST", "/api/v1/conditional-orders", body)
 
     def cancel_conditional_order(self, conditional_order_id: str) -> Dict[str, Any]:
         """조건주문 취소."""
+        if self.live_trading and self.protected_symbols:
+            detail = self._get(f"/api/v1/conditional-orders/{conditional_order_id}", account=True)
+            self._check_symbol((detail or {}).get("symbol"), "조건주문 취소")
         return self._order_request("DELETE", f"/api/v1/conditional-orders/{conditional_order_id}", None)
+
+    # ================================================================ 보호 종목
+    def _check_symbol(self, symbol: Any, action: str) -> None:
+        """보호 종목이거나 종목을 확인할 수 없으면 예외를 낸다."""
+        name = normalize_symbol(symbol)
+        if not name:
+            raise TossOrderValidationError(f"종목을 확인할 수 없어 {action} 요청을 보내지 않았습니다.")
+        if name in self.protected_symbols:
+            logger.error("[차단] 보호 종목 %s: %s 요청을 막았습니다.", name, action)
+            raise TossProtectedSymbolError(name, action)
+
+    def _check_existing_order(self, order_id: str, action: str) -> Optional[str]:
+        """정정/취소 요청에는 종목이 없으므로 주문번호로 종목을 찾아 검사한다."""
+        symbol = self._order_symbols.get(order_id)
+        if symbol is None:
+            if not (self.live_trading and self.protected_symbols):
+                return None
+            symbol = (self.get_order(order_id) or {}).get("symbol")
+        self._check_symbol(symbol, action)
+        return symbol
+
+    def _remember_order(self, response: Dict[str, Any], symbol: Optional[str]) -> None:
+        order_id = (response.get("result") or {}).get("orderId")
+        if order_id and symbol:
+            self._order_symbols[order_id] = symbol
 
     # ================================================================ 내부 구현
     @staticmethod

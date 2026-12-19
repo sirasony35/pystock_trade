@@ -54,3 +54,12 @@ class TossRateLimitError(TossApiError):
 
 class TossOrderValidationError(TossError, ValueError):
     """서버로 보내기 전 클라이언트에서 걸러낸 잘못된 주문 파라미터."""
+
+
+class TossProtectedSymbolError(TossError):
+    """보호 종목(TOSS_PROTECTED_SYMBOLS)에 대한 주문이라 보내지 않고 막았다."""
+
+    def __init__(self, symbol: str, action: str):
+        self.symbol = symbol
+        self.action = action
+        super().__init__(f"보호 종목 {symbol}: API {action} 차단 (TOSS_PROTECTED_SYMBOLS)")
