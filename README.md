@@ -8,6 +8,7 @@
 pystock_trade/
 ├─ pystock_trade/
 │  ├─ config.py                 # .env / 환경변수 로딩
+│  ├─ paper/                    # 단타 모의운용 (가상 자금, 주문 기능 없음)
 │  └─ brokers/toss/             # 토스증권 Open API 클라이언트
 │     ├─ auth.py                # OAuth2 토큰 발급·캐시 (프로세스 간 공유)
 │     ├─ client.py              # 시세·계좌·주문 REST 클라이언트
@@ -42,6 +43,24 @@ client.get_holdings()
 # 기본은 DRY-RUN: 실제로 보내지 않고 요청 내용만 돌려줌
 client.place_order("005930", "BUY", "LIMIT", quantity=1, price=70000)
 ```
+
+## 단타 모의운용
+
+실제 시세로 가상 자금만 굴립니다. `TOSS_LIVE_TRADING` 값과 관계없이 주문을 보내지 않습니다.
+
+```powershell
+python -m pystock_trade.paper run                        # 거래일 09:00 전에 실행, 15:15 에 자동 종료
+python -m pystock_trade.paper report                     # 지금까지의 성과
+python -m pystock_trade.paper replay --since 2026-12-01  # 과거 구간 재생 (기록에 남기지 않음)
+```
+
+- 대상: KODEX 200(069500). `--symbols` 로 다른 국내 종목도 지정할 수 있습니다.
+- 매수: 09:05~15:15 에 현재가가 `시가 + 전일 고저폭 x 0.5`, 5일선, 10일선보다 모두 높으면 하루 한 번
+- 매도: 다음날 시가 매도와 당일 15:15 매도를 별도 가상 계좌(기본 각 24만원)로 동시에 비교
+- 체결가: 실시간은 호가창의 매도/매수호가, 1분봉으로 채운 구간은 1호가 불리한 가격. 수수료·거래세 반영
+- 프로그램이 꺼져 있던 시간과 거래일은 다음 실행 때 1분봉으로 채웁니다. 기록은 `data/paper/` 에 남습니다(커밋 제외).
+
+> 이 전략은 수익이 검증된 것이 아닙니다. 2025년 3월 이후는 이익이었지만 2018년~2025년 2월은 손실이었습니다.
 
 ## 안전장치
 
