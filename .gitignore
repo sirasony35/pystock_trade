@@ -1,0 +1,37 @@
+# === 민감정보: 증권사 API 키 / 계좌 / 토큰 (절대 커밋 금지) ===
+.env
+.env.*
+!.env.example
+secrets/
+*.key
+*.pem
+config.json
+config_*.json
+!config.example.json
+token*.json
+access_token*
+
+# === Python ===
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.ipynb_checkpoints/
+
+# === 가상환경 ===
+venv/
+.venv/
+env/
+
+# === 데이터 / 로그 / DB ===
+logs/
+*.log
+data/
+*.db
+*.sqlite3
+
+# === IDE / OS ===
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
