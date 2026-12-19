@@ -64,7 +64,8 @@ class FakeMarket:
             self.fail -= 1
             raise requests.Timeout("timeout")
         now = self.clock.now()
-        return [b.c for b in self.days[now.date()] if b.ts - timedelta(minutes=1) <= now][-1]
+        bars = self.days[now.date()]
+        return bars[min(int((now - bars[0].ts).total_seconds() // 60) + 1, len(bars) - 1)].c
 
     def orderbook(self, symbol):
         p = self.price(symbol)

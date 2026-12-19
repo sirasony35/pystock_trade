@@ -13,6 +13,7 @@ from datetime import date, datetime
 from pathlib import Path
 
 from ..brokers.toss import TossClient, TossError
+from ..lock import lock
 from .book import PaperBook
 from .market import KST, TossMarket
 from .report import summarize
@@ -20,24 +21,6 @@ from .runner import Runner
 
 ROOT = Path(__file__).resolve().parents[2]
 DATA = ROOT / "data" / "paper"
-
-
-def lock(path: Path):
-    """두 개를 동시에 실행해 기록이 꼬이는 것을 막는다. 프로세스가 끝나면 자동으로 풀린다."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    f = open(path, "a+")
-    try:
-        f.seek(0)
-        if sys.platform == "win32":
-            import msvcrt
-            msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
-        else:
-            import fcntl
-            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except OSError:
-        f.close()
-        raise SystemExit("모의운용이 이미 실행 중입니다.")
-    return f
 
 
 def main() -> int:
@@ -59,7 +42,7 @@ def main() -> int:
         handlers.append(logging.FileHandler(DATA / "paper.log", encoding="utf-8"))
     logging.basicConfig(level=logging.INFO if a.command == "run" else logging.WARNING,
                         format="%(asctime)s %(message)s", datefmt="%m-%d %H:%M:%S", handlers=handlers)
-    guard = lock(DATA / ".lock") if a.command == "run" else None
+    guard = lock(DATA / ".lock", "모의운용") if a.command == "run" else None
 
     # .env 의 TOSS_LIVE_TRADING 값과 관계없이 항상 주문이 꺼진 클라이언트를 쓴다.
     try:
