@@ -5,15 +5,14 @@ import csv
 import json
 import logging
 import os
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
-from .rules import COMMISSION, STOCK_SELL_TAX, Bar, Session, tick_size
+from .rules import COMMISSION, EXITS, STOCK_SELL_TAX, Bar, Session, take_price, tick_size
 
 logger = logging.getLogger(__name__)
 
-EXITS = ("next_open", "day_close")
 Levels = Sequence[Tuple[float, float]]   # [(가격, 잔량), ...] 유리한 가격부터
 
 
@@ -111,9 +110,10 @@ class PaperBook:
             if b.ts <= last:
                 continue
             if b.ts > session.exit_at:
-                self.sell("day_close", session.exit_at, self._worse(b.o, -1), source)
+                self.close_intraday(session.exit_at, self._worse(b.o, -1), source)
                 self.day["last_ts"] = bars[-1].ts.isoformat()
                 break
+            self._check_bar_exits(b, source)
             if (session.entry_start <= b.ts < session.exit_at and b.v > 0 and self.wants_entry(b.c)):
                 if i + 1 >= len(bars):
                     break   # 아직 다음 봉이 없다. 실시간 조회가 이어서 판단한다.
@@ -121,6 +121,48 @@ class PaperBook:
                     self.buy(b.ts, self._worse(bars[i + 1].o, +1), source)
             self.day["last_ts"] = b.ts.isoformat()
         self.save()
+
+    # ------------------------------------------------------------- 당일 익절·손절
+    def _targets(self) -> List[Tuple[str, Dict[str, Any], float, float]]:
+        """익절·손절을 지켜볼 (계좌, 보유, 익절가, 손절가). 없는 기준은 무한대/0 으로 둔다."""
+        out = []
+        for name, rule in EXITS.items():
+            pos = self.state["accounts"][name]["position"]
+            if pos and (rule.take or rule.stop):
+                out.append((name, pos, take_price(pos["price"], rule.take, self.is_etf) if rule.take else float("inf"),
+                            pos["price"] * (1 - rule.stop / 100) if rule.stop else 0.0))
+        return out
+
+    @property
+    def watching(self) -> bool:
+        return bool(self._targets())
+
+    def _check_bar_exits(self, b: Bar, source: str) -> None:
+        start = b.ts - timedelta(minutes=1)
+        for name, pos, take, stop in self._targets():
+            # 산 시각이 이 봉의 중간이면 사기 전 고가·저가가 섞여 있으므로 종가만 본다
+            high, low = (b.h, b.l) if start >= datetime.fromisoformat(pos["time"]) else (b.c, b.c)
+            if low <= stop:   # 한 봉에서 둘 다 닿으면 손절로 본다
+                self.sell(name, b.ts, self._worse(min(stop, b.o), -1), source, "stop")
+            elif high > take:
+                self.sell(name, b.ts, [(take, 1e18)], source, "take")
+
+    def check_live_exits(self, now: datetime, price: float, bids: Callable[[], Levels]) -> None:
+        """익절은 걸어 둔 지정가가 체결된 것으로, 손절은 매수호가에 시장가로 판 것으로 본다."""
+        for name, _, take, stop in self._targets():
+            if price <= stop:
+                self.sell(name, now, bids(), "live", "stop")
+            elif price > take:
+                self.sell(name, now, [(take, 1e18)], "live", "take")
+
+    @property
+    def has_intraday(self) -> bool:
+        return any(self.state["accounts"][n]["position"] for n, r in EXITS.items() if not r.overnight)
+
+    def close_intraday(self, ts: datetime, bids: Levels, source: str) -> None:
+        for name, rule in EXITS.items():
+            if not rule.overnight:
+                self.sell(name, ts, bids, source)
 
     # ------------------------------------------------------------- 가상 체결
     def buy(self, ts: datetime, asks: Levels, source: str) -> bool:
@@ -147,7 +189,7 @@ class PaperBook:
             self.save()
         return filled
 
-    def sell(self, name: str, ts: datetime, bids: Levels, source: str) -> bool:
+    def sell(self, name: str, ts: datetime, bids: Levels, source: str, reason: str = "time") -> bool:
         acc = self.state["accounts"][name]
         pos = acc["position"]
         if not pos or not bids:
@@ -162,13 +204,13 @@ class PaperBook:
         acc["cash"] += proceeds
         acc["position"] = None
         self.trades.append({
-            "exit_rule": name, "symbol": self.symbol, "qty": pos["qty"],
+            "exit_rule": name, "reason": reason, "symbol": self.symbol, "qty": pos["qty"],
             "buy_time": pos["time"], "buy_price": round(pos["price"], 2),
             "sell_time": ts.isoformat(), "sell_price": round(amount / pos["qty"], 2),
             "profit": round(proceeds - pos["cost"]), "return_pct": round((proceeds / pos["cost"] - 1) * 100, 4),
             "equity": round(acc["cash"]), "buy_source": pos["source"], "sell_source": source,
         })
-        logger.info("[모의 매도] %s %s %d주 @ %s, 손익 %+d원 (%+.2f%%) (%s)", self.symbol, name, pos["qty"],
+        logger.info("[모의 매도] %s %s(%s) %d주 @ %s, 손익 %+d원 (%+.2f%%) (%s)", self.symbol, name, reason, pos["qty"],
                     _won(amount / pos["qty"]), self.trades[-1]["profit"], self.trades[-1]["return_pct"], source)
         self.save()
         return True

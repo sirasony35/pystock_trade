@@ -103,17 +103,19 @@ class Runner:
                 return True
             return False
         if now >= session.exit_at:
-            if book.state["accounts"]["day_close"]["position"]:
+            if book.has_intraday:
                 _, bids = self.market.orderbook(book.symbol)
                 if not bids:
                     return False
-                book.sell("day_close", now, bids, "live")
+                book.close_intraday(now, bids, "live")
             book.finish_day()
             return True
         if now >= session.entry_start and not book.day["entered"]:
             if book.wants_entry(self.market.price(book.symbol)):
                 asks, _ = self.market.orderbook(book.symbol)
                 book.buy(now, asks, "live")
+        elif book.watching:
+            book.check_live_exits(now, self.market.price(book.symbol), lambda: self.market.orderbook(book.symbol)[1])
         book.day["last_ts"] = now.isoformat()
         checked[book.symbol] = now
         return False
