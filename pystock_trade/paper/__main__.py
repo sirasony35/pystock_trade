@@ -14,6 +14,7 @@ from pathlib import Path
 
 from ..brokers.toss import TossClient, TossError
 from ..lock import lock
+from ..storage import save_json
 from .book import PaperBook
 from .market import KST, TossMarket
 from .report import summarize
@@ -53,7 +54,7 @@ def main() -> int:
             name, is_etf = market.info(sym)
             books.append(PaperBook(sym, name, is_etf, a.capital, a.k) if a.command == "replay"
                          else PaperBook.open(DATA / f"{sym}.json", sym, name, is_etf, a.capital, a.k))
-        runner = Runner(market, books)
+        runner = Runner(market, books, on_status=lambda s: a.command == "run" and save_json(DATA / "status.json", s))
         if a.command == "replay":
             for b in books:
                 runner.catch_up(b, datetime.now(KST).date(), since=a.since)

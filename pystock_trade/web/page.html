@@ -1,0 +1,146 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" media="(prefers-color-scheme: light)" content="#f3f5f4">
+<meta name="theme-color" media="(prefers-color-scheme: dark)" content="#111614">
+<title>모의운용</title>
+<style>
+:root{--bg:#f3f5f4;--card:#fff;--ink:#17201c;--sub:#5d6a64;--line:#dfe5e2;--up:#c8322b;--down:#1f5fbf;--ok:#1d7a52;--warn:#a45a00}
+@media (prefers-color-scheme:dark){:root{--bg:#111614;--card:#1a211e;--ink:#e8eeeb;--sub:#98a69f;--line:#2b3531;--up:#ff7b72;--down:#7fb0ff;--ok:#5cc796;--warn:#f0a94b}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,"Apple SD Gothic Neo","Malgun Gothic",sans-serif;word-break:keep-all}
+main{max-width:640px;margin:0 auto;padding:calc(16px + env(safe-area-inset-top)) 16px 40px;display:grid;gap:24px}
+h1,h2,p{margin:0}
+h1{font-size:20px}
+h2{font-size:15px;margin-bottom:8px}
+.num{font-variant-numeric:tabular-nums}
+.sub{color:var(--sub);font-size:14px}
+.row{display:flex;justify-content:space-between;align-items:baseline;gap:12px}
+.up{color:var(--up)}.down{color:var(--down)}
+.state{font-size:14px;font-weight:600;white-space:nowrap}
+.state::before{content:"";display:inline-block;width:8px;height:8px;border-radius:50%;background:currentColor;margin-right:6px}
+.ok{color:var(--ok)}.warn{color:var(--warn)}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:16px}
+.price{font-size:32px;font-weight:700;line-height:1.2}
+.today dl{margin:12px 0 0;display:grid;grid-template-columns:1fr 1fr;gap:8px 16px}
+dt{color:var(--sub);font-size:13px}dd{margin:0;font-weight:600}
+.signal{margin-top:12px;padding-top:12px;border-top:1px solid var(--line)}
+.list{padding:0}
+.list+.sub{margin-top:8px}
+.item{padding:12px 16px}
+.item+.item{border-top:1px solid var(--line)}
+.item b{font-weight:600}
+.big{font-size:18px;font-weight:700;white-space:nowrap}
+pre{margin:0;font:13px/1.6 ui-monospace,Consolas,monospace;white-space:pre-wrap;overflow-wrap:anywhere;color:var(--sub)}
+summary{cursor:pointer;padding:12px 0;font-weight:600;font-size:15px}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <div class="row"><h1>단타 모의운용</h1><span id="state" class="state sub">불러오는 중</span></div>
+    <p class="sub" id="note">가상 자금이며 실제 주문은 나가지 않아요.</p>
+  </header>
+  <div id="books"></div>
+  <details><summary>실행 기록</summary><pre id="log"></pre></details>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const won = x => Math.round(x).toLocaleString("ko-KR") + "원";
+const pct = (x, d = 2) => (x > 0 ? "+" : "") + x.toFixed(d) + "%";
+const tone = x => x > 0 ? "up" : x < 0 ? "down" : "";
+const time = s => s.slice(5, 10).replace("-", "/") + " " + s.slice(11, 16);
+const REASON = {take: "익절", stop: "손절", time: "시간 매도"};
+const STATE = {
+  trading: ["작동 중", "ok"], waiting: ["장 시작 대기", "ok"], done: ["오늘 종료", "sub"],
+  holiday: ["휴장일", "sub"], idle: ["실행 전", "sub"], stopped: ["멈춤", "warn"]};
+
+// 화면 글자는 모두 textContent 로 넣는다
+function el(tag, cls, ...kids) {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  e.append(...kids.filter(k => k != null));
+  return e;
+}
+const pair = (name, value, cls) => el("div", "", el("dt", "", name), el("dd", "num " + (cls || ""), value));
+
+function today(b) {
+  const d = b.day, box = el("section", "card today");
+  box.append(el("div", "row", el("b", "", b.name), el("span", "sub num", b.symbol)));
+  box.append(el("div", "price num", b.price ? won(b.price) : "시세 없음"));
+  if (!d) return box;
+  const dl = el("dl", "");
+  dl.append(pair("오늘 시가", won(d.open)), pair("매수 기준가", d.trigger ? won(d.trigger) : "없음"));
+  box.append(dl);
+  let text = "오늘은 과거 자료가 부족해 사지 않아요.";
+  if (d.entered) text = "오늘 매수했어요.";
+  else if (d.trigger && b.price) text = b.price > d.trigger ? "매수 기준가를 넘었어요." : `매수 기준가까지 ${pct((d.trigger / b.price - 1) * 100)} 남았어요.`;
+  box.append(el("p", "signal num", text));
+  return box;
+}
+
+function rules(b) {
+  const list = el("div", "card list");
+  for (const r of b.rules) {
+    const it = el("div", "item");
+    it.append(el("div", "row", el("b", "", r.label), el("span", "big num " + tone(r.return_pct), pct(r.return_pct))));
+    it.append(el("div", "row sub num", el("span", "", r.trades ? `${r.trades}건, 승률 ${r.win_pct.toFixed(0)}%, 평균 ${pct(r.avg_pct, 3)}` : "끝난 거래 없음"), el("span", "", won(r.equity))));
+    if (r.targets && r.trades) it.append(el("div", "sub num", `익절 ${r.reasons.take}, 손절 ${r.reasons.stop}, 시간 매도 ${r.reasons.time}`));
+    if (r.position) {
+      const g = b.price ? (b.price / r.position.price - 1) * 100 : null;
+      it.append(el("div", "sub num", `보유 ${r.position.qty}주, 산 가격 ${won(r.position.price)} `, g == null ? null : el("span", tone(g), pct(g))));
+    }
+    list.append(it);
+  }
+  if (b.hold_pct != null) list.append(el("div", "item row sub", el("span", "", "비교: 첫날 사서 계속 보유"), el("span", "num " + tone(b.hold_pct), pct(b.hold_pct))));
+  const n = b.rules[0].trades;
+  const foot = n < b.min_trades ? `${b.days}거래일째, 판단에 필요한 ${b.min_trades}건 중 ${n}건이 쌓였어요.` : `${b.days}거래일, ${n}건이 쌓였어요.`;
+  return el("section", "", el("h2", "", "파는 방식별 성과"), list, el("p", "sub num", foot));
+}
+
+function trades(b) {
+  if (!b.recent.length) return null;
+  const label = Object.fromEntries(b.rules.map(r => [r.name, r.label])), list = el("div", "card list");
+  for (const t of b.recent) {
+    list.append(el("div", "item",
+      el("div", "row", el("b", "", label[t.exit_rule] || t.exit_rule), el("span", "num " + tone(t.return_pct), pct(t.return_pct))),
+      el("div", "row sub num", el("span", "", `${time(t.buy_time)} → ${time(t.sell_time)}`), el("span", "", REASON[t.reason] || "")),
+      el("div", "row sub num", el("span", "", `${won(t.buy_price)} → ${won(t.sell_price)}, ${t.qty}주`), el("span", tone(t.profit), (t.profit > 0 ? "+" : "") + won(t.profit)))));
+  }
+  return el("section", "", el("h2", "", "최근 거래"), list);
+}
+
+function show(d) {
+  const [name, cls] = STATE[d.state] || STATE.idle;
+  $("state").textContent = name; $("state").className = "state " + cls;
+  const at = d.checked ? time(d.checked) : null;
+  $("note").textContent =
+    d.state === "stopped" ? `${at} 이후 소식이 없어요. 집 PC를 확인하세요. 다시 실행하면 빠진 시간을 채워요.` :
+    d.state === "holiday" ? `오늘은 휴장일이에요. 다음 거래일은 ${d.next}예요.` :
+    d.state === "idle" ? "평일 08:50에 자동으로 시작해요. 가상 자금이며 실제 주문은 나가지 않아요." :
+    `마지막 확인 ${at}. 가상 자금이며 실제 주문은 나가지 않아요.`;
+  const box = $("books"); box.replaceChildren();
+  box.style.cssText = "display:grid;gap:24px";
+  for (const b of d.books) box.append(...[today(b), rules(b), trades(b)].filter(Boolean));
+  if (!d.books.length) box.append(el("section", "card", el("b", "", "아직 기록이 없어요"), el("p", "sub", "첫 거래일 09:01쯤부터 시가와 매수 기준가가 나와요.")));
+  $("log").textContent = d.log.join("\n") || "기록이 없어요.";
+}
+
+async function load() {
+  if (document.hidden) return;
+  try {
+    const r = await fetch("api/summary", {cache: "no-store"});
+    if (!r.ok) throw 0;
+    show(await r.json());
+  } catch {
+    $("state").textContent = "연결 끊김"; $("state").className = "state warn";
+    $("note").textContent = "집 PC나 웹 화면 프로그램이 꺼져 있어요. 아래 내용은 마지막으로 받은 값이에요.";
+  }
+}
+load(); setInterval(load, 10000); document.addEventListener("visibilitychange", load);
+</script>
+</body>
+</html>

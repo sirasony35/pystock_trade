@@ -4,11 +4,11 @@ from __future__ import annotations
 import csv
 import json
 import logging
-import os
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
+from ..storage import save_json
 from .rules import COMMISSION, EXITS, STOCK_SELL_TAX, Bar, Session, take_price, tick_size
 
 logger = logging.getLogger(__name__)
@@ -39,12 +39,8 @@ class PaperBook:
         return book
 
     def save(self) -> None:
-        if not self.path:
-            return
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = self.path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(self.state, ensure_ascii=False, indent=1), encoding="utf-8")
-        os.replace(tmp, self.path)
+        if self.path:
+            save_json(self.path, self.state)
 
     def export_csv(self) -> None:
         if not self.path or not self.trades:

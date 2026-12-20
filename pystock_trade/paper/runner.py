@@ -4,7 +4,7 @@ from __future__ import annotations
 import logging
 import time
 from datetime import date, datetime, timedelta
-from typing import Callable, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 import requests
 
@@ -20,7 +20,10 @@ TRANSIENT = (TossError, requests.RequestException)
 
 class Runner:
     def __init__(self, market, books: List[PaperBook], *, poll: float = 5.0,
-                 now: Callable[[], datetime] = lambda: datetime.now(KST), sleep: Callable[[float], None] = time.sleep):
+                 now: Callable[[], datetime] = lambda: datetime.now(KST), sleep: Callable[[float], None] = time.sleep,
+                 on_status: Callable[[Dict[str, Any]], None] = lambda status: None):
+        self.prices: Dict[str, float] = {}
+        self.on_status = on_status
         self.market, self.books, self.poll, self.now, self.sleep = market, books, poll, now, sleep
 
     # --------------------------------------------------------- 지난 거래일
@@ -60,11 +63,14 @@ class Runner:
             self._retry(lambda b=book: self.catch_up(b, today))
         session = self._retry(lambda: self.market.session(today))
         if session is None:
-            logger.info("오늘(%s)은 휴장일입니다. 다음 거래일: %s", today, self._retry(lambda: self.market.next_trading_day(today)))
+            following = self._retry(lambda: self.market.next_trading_day(today))
+            logger.info("오늘(%s)은 휴장일입니다. 다음 거래일: %s", today, following)
+            self._report("holiday", next=str(following))
             return False
         todo = [b for b in self.books if b.last_day != today]
         if not todo:
             logger.info("오늘 모의운용은 이미 끝났습니다.")
+            self._report("done")
             return True
         if self.now() < session.open:
             logger.info("장 시작(%s)을 기다립니다.", session.open.strftime("%H:%M"))
@@ -78,6 +84,7 @@ class Runner:
                         todo.remove(book)
                 except TRANSIENT as exc:
                     logger.warning("%s 조회 실패, 다시 시도합니다: %s", book.symbol, exc)
+            self._report("trading" if todo else "done")
             if todo:
                 self.sleep(self.poll)
         return True
@@ -97,6 +104,8 @@ class Runner:
                     return False   # 거래정지·VI 등으로 아직 시가가 없다
                 self._start(book, session, summary.o, "live" if last is None and now - session.open < GAP else "replay")
             book.feed_bars(bars, session)
+            if bars:
+                self.prices[book.symbol] = bars[-1].c
             checked[book.symbol] = now
             if now - session.exit_at > GAP:   # 매도 시각이 지난 뒤 실행한 경우는 위에서 이미 처리됐다
                 book.finish_day()
@@ -110,19 +119,28 @@ class Runner:
                 book.close_intraday(now, bids, "live")
             book.finish_day()
             return True
+        price = self.prices[book.symbol] = self.market.price(book.symbol)
         if now >= session.entry_start and not book.day["entered"]:
-            if book.wants_entry(self.market.price(book.symbol)):
+            if book.wants_entry(price):
                 asks, _ = self.market.orderbook(book.symbol)
                 book.buy(now, asks, "live")
         elif book.watching:
-            book.check_live_exits(now, self.market.price(book.symbol), lambda: self.market.orderbook(book.symbol)[1])
+            book.check_live_exits(now, price, lambda: self.market.orderbook(book.symbol)[1])
         book.day["last_ts"] = now.isoformat()
         checked[book.symbol] = now
         return False
 
     # --------------------------------------------------------- 보조
+    def _report(self, phase: str, **extra: Any) -> None:
+        """웹 화면이 읽을 현재 상태를 알린다. 실패해도 모의운용은 계속한다."""
+        try:
+            self.on_status(dict(extra, ts=self.now().isoformat(), phase=phase, prices=self.prices))
+        except OSError as exc:
+            logger.warning("상태 파일을 저장하지 못했습니다: %s", exc)
+
     def _wait_until(self, target: datetime) -> None:
         while self.now() < target:
+            self._report("waiting")
             self.sleep(min(30.0, max(0.5, (target - self.now()).total_seconds())))
 
     def _retry(self, fn, tries: int = 5):

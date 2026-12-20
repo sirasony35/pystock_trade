@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import json
 import logging
-import os
 import time
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -23,6 +22,7 @@ from ..brokers.toss.client import new_client_order_id
 from ..brokers.toss.errors import TossApiError, TossError
 from ..paper.market import KST
 from ..paper.rules import COMMISSION, STOCK_SELL_TAX, Session, breakout_trigger, day_bar, tick_size
+from ..storage import save_json
 
 logger = logging.getLogger(__name__)
 
@@ -54,15 +54,8 @@ class LiveTrader:
         self._sell_after: Optional[datetime] = None
 
     def save(self) -> None:
-        if not (self.path and self.live):   # DRY-RUN 은 실제 기록을 건드리지 않는다
-            return
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = self.path.with_suffix(".tmp")
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(self.state, f, ensure_ascii=False, indent=1)
-            f.flush()
-            os.fsync(f.fileno())
-        os.replace(tmp, self.path)
+        if self.path and self.live:   # DRY-RUN 은 실제 기록을 건드리지 않는다
+            save_json(self.path, self.state)
 
     # ================================================================ 하루 진행
     def run_today(self) -> bool:

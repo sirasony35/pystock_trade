@@ -9,6 +9,7 @@ pystock_trade/
 ├─ pystock_trade/
 │  ├─ config.py                 # .env / 환경변수 로딩
 │  ├─ paper/                    # 단타 모의운용 (가상 자금, 주문 기능 없음)
+│  ├─ web/                      # 모의운용 웹 화면 (조회 전용)
 │  ├─ live/                     # 자동매매 (TOSS_LIVE_TRADING=true 면 실제 주문)
 │  └─ brokers/toss/             # 토스증권 Open API 클라이언트
 │     ├─ auth.py                # OAuth2 토큰 발급·캐시 (프로세스 간 공유)
@@ -67,6 +68,17 @@ python -m pystock_trade.paper replay --since 2026-12-01  # 과거 구간 재생 
 - 프로그램이 꺼져 있던 시간과 거래일은 다음 실행 때 1분봉으로 채웁니다. 기록은 `data/paper/` 에 남습니다(커밋 제외).
 
 > 이 전략은 수익이 검증된 것이 아닙니다. 2025년 3월 이후는 이익이었지만 2018년~2025년 2월은 손실이었습니다.
+
+## 휴대폰에서 보기
+
+```powershell
+python -m pystock_trade.web      # http://127.0.0.1:8787
+```
+
+- 기록 파일만 읽는 조회 전용 화면입니다. API 키와 주문 기능을 쓰지 않고, 이 PC 안에서만 열립니다.
+- 휴대폰에서는 [Tailscale](https://tailscale.com/download)로 접속합니다. PC와 휴대폰에 설치해 같은 계정으로 로그인한 뒤
+  PC에서 `tailscale serve --bg 8787` 을 한 번 실행하면 본인 기기에서만 열리는 `https://….ts.net` 주소가 나옵니다.
+- 시세가 보이는 화면이므로 `tailscale funnel` 이나 공유기 포트 열기로 인터넷에 공개하지 않습니다.
 
 ## 자동매매 (실제 주문)
 
