@@ -46,6 +46,18 @@ class TossMarket:
             if not got or not cursor or min(got) < start:
                 return sorted(out)
 
+    def daily_bars(self, symbol: str, since: date) -> List[DayBar]:
+        """since 이후의 수정 일봉 (오래된 순, 분배금 반영). 장중이면 오늘 봉은 아직 끝나지 않은 값이다."""
+        out, cursor = {}, None
+        while True:
+            r = self._client.get_candles(symbol, "1d", count=200, before=cursor, adjusted=True)
+            for c in r["candles"]:
+                d = date.fromisoformat(c["timestamp"][:10])
+                out[d] = DayBar(d, *(float(c[k]) for k in ("openPrice", "highPrice", "lowPrice", "closePrice")))
+            cursor = r.get("nextBefore")
+            if not r["candles"] or not cursor or min(out) < since:
+                return [out[d] for d in sorted(out) if d >= since]
+
     def minute_bars(self, symbol: str, session: Session, until: Optional[datetime] = None) -> List[Bar]:
         """정규장 1분봉 (마감 단일가 포함, 오래된 순). until 이후에 끝나는 봉은 뺀다."""
         end = min(session.close + timedelta(minutes=1), until) if until else session.close + timedelta(minutes=1)

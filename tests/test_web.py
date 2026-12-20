@@ -18,9 +18,11 @@ from test_paper import D1, D2, UP, Clock, FakeMarket, at, bars_for
 
 @pytest.fixture
 def server(tmp_path):
-    s = make_server(tmp_path, 0)
+    folder = tmp_path / "paper"
+    folder.mkdir()
+    s = make_server(folder, 0)
     threading.Thread(target=s.serve_forever, daemon=True).start()
-    yield f"http://127.0.0.1:{s.server_port}", tmp_path, s
+    yield f"http://127.0.0.1:{s.server_port}", folder, s
     s.shutdown()
     s.server_close()
 
@@ -126,3 +128,13 @@ def test_saving_survives_constant_reading(tmp_path):
         stop.set()
         [t.join() for t in ts]
     assert json.loads(path.read_text())["n"] == 149
+
+
+def test_longterm_section(server):
+    from test_longterm import START, Market, flat
+    from pystock_trade.paper import longterm
+    url, folder, _ = server
+    assert requests.get(url + "/api/summary").json()["longterm"] is None
+    longterm.update(folder.parent / "longterm.json", Market(flat(), START), START)
+    d = requests.get(url + "/api/summary").json()["longterm"]
+    assert [p["name"] for p in d["plans"]] == ["equal", "momentum", "hold"] and d["recent"][0]["name"] and d["days"] == 1

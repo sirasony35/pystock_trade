@@ -9,12 +9,13 @@ from __future__ import annotations
 import argparse
 import logging
 import sys
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 from ..brokers.toss import TossClient, TossError
 from ..lock import lock
 from ..storage import save_json
+from . import longterm
 from .book import PaperBook
 from .market import KST, TossMarket
 from .report import summarize
@@ -22,6 +23,7 @@ from .runner import Runner
 
 ROOT = Path(__file__).resolve().parents[2]
 DATA = ROOT / "data" / "paper"
+LONGTERM = ROOT / "data" / "longterm.json"
 
 
 def main() -> int:
@@ -54,14 +56,34 @@ def main() -> int:
             name, is_etf = market.info(sym)
             books.append(PaperBook(sym, name, is_etf, a.capital, a.k) if a.command == "replay"
                          else PaperBook.open(DATA / f"{sym}.json", sym, name, is_etf, a.capital, a.k))
-        runner = Runner(market, books, on_status=lambda s: a.command == "run" and save_json(DATA / "status.json", s))
+        refreshed = [None]
+
+        def refresh_longterm() -> None:
+            """장기 모의운용을 갱신한다. 실패해도 단타 모의운용은 계속한다."""
+            refreshed[0] = datetime.now(KST)
+            try:
+                longterm.update(LONGTERM, market, refreshed[0].date())
+            except Exception as exc:
+                logging.warning("장기 모의운용을 갱신하지 못했습니다. 다음에 다시 시도합니다: %s", exc)
+
+        def on_status(status) -> None:
+            save_json(DATA / "status.json", status)
+            if status["phase"] == "trading" and datetime.now(KST) - refreshed[0] > timedelta(minutes=30):
+                refresh_longterm()
+
+        runner = Runner(market, books, on_status=on_status if a.command == "run" else lambda s: None)
         if a.command == "replay":
             for b in books:
                 runner.catch_up(b, datetime.now(KST).date(), since=a.since)
         elif a.command == "run":
+            refresh_longterm()
             runner.run_today()
+            refresh_longterm()
         for b in books:
             print(summarize(b, market.price(b.symbol)))
+        view = longterm.load_view(LONGTERM) if a.command != "replay" else None
+        if view:
+            print(longterm.summarize(view))
     except KeyboardInterrupt:
         print("\n중단했습니다. 다시 실행하면 빠진 시간을 1분봉으로 채워 이어갑니다.")
     except (TossError, ValueError) as exc:

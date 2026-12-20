@@ -15,6 +15,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Dict, List
 
+from ..paper import longterm
 from ..paper.market import KST
 from ..paper.report import metrics
 
@@ -70,7 +71,9 @@ class Reader:
                 trades = [{k: t[k] for k in ("exit_rule", "reason", "qty", "buy_time", "buy_price", "sell_time", "sell_price", "profit", "return_pct")}
                           for t in s["trades"][-20:]]
                 books.append(dict(metrics(s, prices.get(s["symbol"])), recent=trades[::-1]))
-        return {"now": now.isoformat(), "state": state_of(status, now), "checked": status.get("ts"), "next": status.get("next"),
+        view = (self._json(self.data.parent / "longterm.json") or {}).get("view")
+        long = dict(longterm.metrics(view), recent=[dict(t, name=longterm.NAMES[t["symbol"]]) for t in view["trades"][-12:][::-1]]) if view else None
+        return {"longterm": long, "now": now.isoformat(), "state": state_of(status, now), "checked": status.get("ts"), "next": status.get("next"),
                 "books": books, "log": self._log()}
 
 
@@ -117,7 +120,7 @@ def make_server(data: Path, port: int) -> ThreadingHTTPServer:
 def main() -> int:
     p = argparse.ArgumentParser(prog="python -m pystock_trade.web", description="모의운용 웹 화면 (조회 전용)")
     p.add_argument("--port", type=int, default=8787)
-    p.add_argument("--data", type=Path, default=ROOT / "data" / "paper", help="모의운용 기록 폴더")
+    p.add_argument("--data", type=Path, default=ROOT / "data" / "paper", help="모의운용 기록 폴더 (장기 기록은 그 위 폴더의 longterm.json)")
     a = p.parse_args()
     try:
         server = make_server(a.data, a.port)
