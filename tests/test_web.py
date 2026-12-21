@@ -138,3 +138,16 @@ def test_longterm_section(server):
     longterm.update(folder.parent / "longterm.json", Market(flat(), START), START)
     d = requests.get(url + "/api/summary").json()["longterm"]
     assert [p["name"] for p in d["plans"]] == ["equal", "momentum", "hold"] and d["recent"][0]["name"] and d["days"] == 1
+
+
+def test_overnight_section(server):
+    from test_overnight import DAYS, START, Market, bars
+    from pystock_trade.paper import overnight
+    url, folder, _ = server
+    assert requests.get(url + "/api/summary").json()["overnight"] is None
+    nxt = DAYS[DAYS.index(START) + 1]
+    overnight.update(folder.parent / "overnight.json", Market(bars(night_gain=.001), START), START)
+    overnight.update(folder.parent / "overnight.json", Market(bars(night_gain=.001), nxt), nxt)
+    d = requests.get(url + "/api/summary").json()["overnight"]
+    assert [p["name"] for p in d["plans"]] == list(overnight.PLANS) and d["days"] == 2
+    assert d["recent"][0]["sell_date"] == nxt.isoformat() and d["plans"][0]["position"]["date"] == nxt.isoformat()

@@ -198,6 +198,8 @@ def test_longterm_failure_does_not_stop_day_trading(tmp_path, monkeypatch):
     monkeypatch.setattr(cli.TossClient, "from_env", staticmethod(lambda *a, **k: None))
     monkeypatch.setattr(cli, "DATA", tmp_path / "paper")
     monkeypatch.setattr(cli, "LONGTERM", tmp_path / "longterm.json")
+    monkeypatch.setattr(cli, "OVERNIGHT", tmp_path / "overnight.json")
     monkeypatch.setattr(sys, "argv", ["paper", "run"])
     assert cli.main() == 0
-    assert calls == ["longterm", "ran", "longterm"] and (tmp_path / "paper" / "status.json").is_file()
+    # 장기와 밤사이가 각각 실패해도 단타는 돈다
+    assert calls == ["longterm", "longterm", "ran", "longterm", "longterm"] and (tmp_path / "paper" / "status.json").is_file()

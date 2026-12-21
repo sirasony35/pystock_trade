@@ -36,7 +36,7 @@ dt{color:var(--sub);font-size:13px}dd{margin:0;font-weight:600}
 pre{margin:0;font:13px/1.6 ui-monospace,Consolas,monospace;white-space:pre-wrap;overflow-wrap:anywhere;color:var(--sub)}
 summary{cursor:pointer;padding:12px 0;font-weight:600;font-size:15px}
 .stack{display:grid;gap:24px}
-nav{display:grid;grid-template-columns:1fr 1fr;gap:4px;padding:4px;background:var(--line);border-radius:10px}
+nav{display:grid;grid-template-columns:1fr 1fr 1fr;gap:4px;padding:4px;background:var(--line);border-radius:10px}
 nav button{font:inherit;font-weight:600;min-height:44px;border:0;border-radius:7px;background:none;color:var(--sub);cursor:pointer}
 nav button[aria-pressed=true]{background:var(--card);color:var(--ink)}
 :focus-visible{outline:2px solid var(--ok);outline-offset:2px}
@@ -49,8 +49,9 @@ nav button[aria-pressed=true]{background:var(--card);color:var(--ink)}
     <div class="row"><h1>모의운용</h1><span id="state" class="state sub">불러오는 중</span></div>
     <p class="sub" id="note">가상 자금이며 실제 주문은 나가지 않아요.</p>
   </header>
-  <nav><button id="tab-short" type="button">단타</button><button id="tab-long" type="button">장기</button></nav>
+  <nav><button id="tab-short" type="button">단타</button><button id="tab-night" type="button">밤사이</button><button id="tab-long" type="button">장기</button></nav>
   <div id="books" class="stack"></div>
+  <div id="night" class="stack" hidden></div>
   <div id="long" class="stack" hidden></div>
   <details><summary>실행 기록</summary><pre id="log"></pre></details>
 </main>
@@ -143,13 +144,40 @@ function longterm(m) {
   return out;
 }
 
+function overnight(m) {
+  if (!m) return [el("section", "card", el("b", "", "밤사이 기록을 불러오지 못했어요"), el("p", "sub", "집 PC의 웹 화면 프로그램을 껐다가 다시 켜세요. 모의운용이 한 번 실행된 뒤부터 보여요."))];
+  if (!m.first_day) return [el("section", "card", el("b", "", "첫 거래일을 기다리고 있어요"), el("p", "sub", "거래일 장 마감 종가에 사고 다음 날 시가에 팔아요."))];
+  const day = s => s.slice(2).replaceAll("-", "."), list = el("div", "card list");
+  for (const p of m.plans) {
+    const it = el("div", "item");
+    it.append(el("div", "row", el("b", "", p.label), el("span", "big num " + tone(p.return_pct), pct(p.return_pct))));
+    it.append(el("div", "row sub num", el("span", "", p.trades ? `${p.trades}건, 승률 ${p.win_pct.toFixed(0)}%, 평균 ${pct(p.avg_pct, 3)}` : "끝난 거래 없음"), el("span", "", won(p.equity))));
+    it.append(el("div", "sub num", p.position ? `보유 ${p.position.qty}주, ${day(p.position.date)} 종가 ${won(p.position.price)}에 매수` :
+      p.skipped ? (p.above_ma === false ? "200일선 아래라 오늘은 사지 않아요." : "200일선을 계산할 자료가 부족해요.") : "보유 없음"));
+    list.append(it);
+  }
+  if (m.hold_pct != null) list.append(el("div", "item row sub", el("span", "", "비교: 첫날 종가에 사서 계속 보유"), el("span", "num " + tone(m.hold_pct), pct(m.hold_pct))));
+  const out = [el("section", "", el("h2", "", `${m.name} 방식별 성과`), list,
+    el("p", "sub num", `${day(m.first_day)} 시작, ${m.days}거래일째. 방식마다 가상 자금 ${won(m.capital)}이에요. 오늘 매수는 장 마감(15:30) 종가로 확정돼요. 그 전에는 현재가로 계산해요.`))];
+  if (m.recent.length) {
+    const label = Object.fromEntries(m.plans.map(p => [p.name, p.label])), tr = el("div", "card list");
+    for (const t of m.recent) tr.append(el("div", "item",
+      el("div", "row", el("b", "", label[t.plan]), el("span", "num " + tone(t.return_pct), pct(t.return_pct))),
+      el("div", "row sub num", el("span", "", `${day(t.buy_date)} 종가 ${won(t.buy_price)} → ${day(t.sell_date)} 시가 ${won(t.sell_price)}`),
+        el("span", tone(t.profit), (t.profit > 0 ? "+" : "") + won(t.profit)))));
+    out.push(el("section", "", el("h2", "", "최근 거래"), tr));
+  }
+  return out;
+}
+
+const TABS = [["short", "books"], ["night", "night"], ["long", "long"]];
 function tab(name) {
-  for (const [t, box] of [["short", "books"], ["long", "long"]]) {
+  for (const [t, box] of TABS) {
     $("tab-" + t).setAttribute("aria-pressed", t === name); $(box).hidden = t !== name;
   }
 }
-for (const t of ["short", "long"]) $("tab-" + t).onclick = () => { history.replaceState(null, "", "#" + t); tab(t); };
-tab(location.hash === "#long" ? "long" : "short");
+for (const [t] of TABS) $("tab-" + t).onclick = () => { history.replaceState(null, "", "#" + t); tab(t); };
+tab(TABS.some(([t]) => "#" + t === location.hash) ? location.hash.slice(1) : "short");
 
 function show(d) {
   const [name, cls] = STATE[d.state] || STATE.idle;
@@ -163,6 +191,7 @@ function show(d) {
   const box = $("books"); box.replaceChildren();
   for (const b of d.books) box.append(...[today(b), rules(b), trades(b)].filter(Boolean));
   if (!d.books.length) box.append(el("section", "card", el("b", "", "아직 기록이 없어요"), el("p", "sub", "첫 거래일 09:01쯤부터 시가와 매수 기준가가 나와요.")));
+  $("night").replaceChildren(...overnight(d.overnight));
   $("long").replaceChildren(...longterm(d.longterm));
   $("log").textContent = d.log.join("\n") || "기록이 없어요.";
 }
