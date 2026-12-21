@@ -94,6 +94,11 @@ python -m pystock_trade.paper replay --since 2026-12-01  # 과거 구간 재생 
 - `paper run` 은 단타가 끝난 뒤 15:35 까지 기다렸다가 오늘 종가 매수를 기록합니다.
 - 실주문 프로그램에는 아직 이 방식이 없습니다. 토스 API 의 종가(CLS)·시가(OPG) 단일가 주문이 국내 주식에서 되는지 먼저 확인해야 합니다.
 
+## 하루 매매 결과 보고서
+
+`paper run` 이 장 마감 뒤(15:35 이후) 그날의 단타·밤사이·장기 매매 결과를 `data/reports/YYYY-MM-DD_매매결과.md` 로 저장합니다.
+다시 만들려면 `python -X utf8 -m pystock_trade.paper daily --date 2026-12-21` 을 실행합니다. 평가금액과 보유는 만드는 시점의 값입니다.
+
 ## 휴대폰에서 보기
 
 ```powershell

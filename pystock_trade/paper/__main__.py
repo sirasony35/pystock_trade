@@ -2,6 +2,7 @@
 
 python -m pystock_trade.paper run                        오늘 장 모의운용 (장기·밤사이 포함)
 python -m pystock_trade.paper report                     지금까지의 성과
+python -m pystock_trade.paper daily [--date 2026-12-21]  하루 매매 결과 보고서를 data/reports 에 저장 (run 이 장 마감 뒤 자동으로 저장)
 python -m pystock_trade.paper replay --since 2026-06-01  과거 구간 재생 (기록에 남기지 않음)
 """
 from __future__ import annotations
@@ -16,7 +17,7 @@ from pathlib import Path
 from ..brokers.toss import TossClient, TossError
 from ..lock import lock
 from ..storage import save_json
-from . import longterm, overnight
+from . import daily, longterm, overnight
 from .book import PaperBook
 from .market import KST, TossMarket
 from .report import summarize
@@ -26,16 +27,18 @@ ROOT = Path(__file__).resolve().parents[2]
 DATA = ROOT / "data" / "paper"
 LONGTERM = ROOT / "data" / "longterm.json"
 OVERNIGHT = ROOT / "data" / "overnight.json"
+REPORTS = ROOT / "data" / "reports"
 CLOSED = time(15, 35)   # 마감 단일가가 일봉에 반영된 뒤
 
 
 def main() -> int:
     p = argparse.ArgumentParser(prog="python -m pystock_trade.paper", description="단타 모의운용 (실제 주문 없음)")
-    p.add_argument("command", choices=("run", "report", "replay"))
+    p.add_argument("command", choices=("run", "report", "replay", "daily"))
     p.add_argument("--symbols", nargs="+", default=["069500"], help="국내 종목코드 (기본: KODEX 200)")
     p.add_argument("--capital", type=float, default=240_000, help="종목별 가상 자금 (첫 실행 때만 적용)")
     p.add_argument("--k", type=float, default=0.5, help="변동성 돌파 계수 (첫 실행 때만 적용)")
     p.add_argument("--since", type=date.fromisoformat, help="replay 시작일 YYYY-MM-DD")
+    p.add_argument("--date", type=date.fromisoformat, help="daily 보고서 날짜 YYYY-MM-DD (기본: 오늘)")
     a = p.parse_args()
     if a.command == "replay" and not a.since:
         p.error("replay 에는 --since 가 필요합니다.")
@@ -46,7 +49,7 @@ def main() -> int:
     handlers = [logging.StreamHandler(sys.stdout)]
     if a.command == "run":
         handlers.append(logging.FileHandler(DATA / "paper.log", encoding="utf-8"))
-    logging.basicConfig(level=logging.INFO if a.command == "run" else logging.WARNING,
+    logging.basicConfig(level=logging.INFO if a.command in ("run", "daily") else logging.WARNING,
                         format="%(asctime)s %(message)s", datefmt="%m-%d %H:%M:%S", handlers=handlers)
     guard = lock(DATA / ".lock", "모의운용") if a.command == "run" else None
 
@@ -83,15 +86,32 @@ def main() -> int:
                 while datetime.now(KST) < close:
                     _time.sleep(min(30.0, (close - datetime.now(KST)).total_seconds() + 0.5))
 
+        def save_daily(d: date) -> None:
+            """하루 매매 결과 보고서를 저장한다. 실패해도 모의운용 기록에는 영향이 없다."""
+            try:
+                bars = {}
+                for b in books:
+                    got = [x for x in market.daily_bars(b.symbol, d) if x.date == d]
+                    bars[b.symbol] = got[0] if got else None
+                text = daily.build(d, [b.state for b in books], bars, overnight.load_view(OVERNIGHT), longterm.load_view(LONGTERM))
+                logging.info("하루 매매 결과를 저장했습니다: %s", daily.save(REPORTS, d, text))
+            except Exception as exc:
+                logging.warning("하루 매매 결과 보고서를 저장하지 못했습니다: %s", exc)
+
         runner = Runner(market, books, on_status=on_status if a.command == "run" else lambda s: None)
         if a.command == "replay":
             for b in books:
                 runner.catch_up(b, datetime.now(KST).date(), since=a.since)
         elif a.command == "run":
             refresh_longterm()
-            if runner.run_today():
+            traded = runner.run_today()
+            if traded:
                 wait_for_close()
             refresh_longterm()
+            if traded:
+                save_daily(datetime.now(KST).date())
+        elif a.command == "daily":
+            save_daily(a.date or datetime.now(KST).date())
         for b in books:
             print(summarize(b, market.price(b.symbol)))
         view = longterm.load_view(LONGTERM) if a.command != "replay" else None
